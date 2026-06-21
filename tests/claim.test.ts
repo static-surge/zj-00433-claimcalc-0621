@@ -1,0 +1,560 @@
+import {
+  Disease,
+  MedicineCatalog,
+  MedicalInstitution,
+  InsuredPerson,
+  InsuranceType,
+  ChannelType,
+  PurchaseItem,
+} from "../src/types";
+import { repository } from "../src/repository/DataRepository";
+import { claimService } from "../src/services/ClaimService";
+import { queryService } from "../src/services/QueryService";
+
+function setupTestData(): void {
+  const diseases: Disease[] = [
+    { id: "D001", name: "高血压", code: "I10", category: "心血管系统" },
+    { id: "D002", name: "糖尿病", code: "E11", category: "内分泌代谢" },
+    { id: "D003", name: "支气管哮喘", code: "J45", category: "呼吸系统" },
+  ];
+  diseases.forEach((d) => repository.addDisease(d));
+
+  const institutions: MedicalInstitution[] = [
+    {
+      id: "H001",
+      name: "市第一人民医院",
+      code: "HOSP001",
+      type: ChannelType.HOSPITAL,
+      level: "三级甲等",
+      isDesignated: true,
+    },
+    {
+      id: "P001",
+      name: "同仁堂大药房",
+      code: "PHARM001",
+      type: ChannelType.PHARMACY,
+      level: "连锁",
+      isDesignated: true,
+    },
+    {
+      id: "P002",
+      name: "非定点药店",
+      code: "PHARM002",
+      type: ChannelType.PHARMACY,
+      level: "单体",
+      isDesignated: false,
+    },
+  ];
+  institutions.forEach((i) => repository.addInstitution(i));
+
+  const medicines: MedicineCatalog[] = [
+    {
+      id: "M001",
+      name: "硝苯地平缓释片",
+      code: "YP001",
+      specification: "20mg*30片",
+      unit: "盒",
+      price: 30,
+      isSinglePayment: false,
+      effectiveDate: "2024-01-01",
+      expiryDate: "2026-12-31",
+      applicableDiseases: ["D001"],
+      allowedInstitutions: ["H001", "P001"],
+      reimbursementRatio: 0,
+    },
+    {
+      id: "M002",
+      name: "盐酸二甲双胍片",
+      code: "YP002",
+      specification: "0.5g*60片",
+      unit: "盒",
+      price: 20,
+      isSinglePayment: false,
+      effectiveDate: "2024-01-01",
+      expiryDate: "2026-12-31",
+      applicableDiseases: ["D002"],
+      allowedInstitutions: ["H001", "P001"],
+      reimbursementRatio: 0,
+    },
+    {
+      id: "M003",
+      name: "沙库巴曲缬沙坦钠片",
+      code: "YP003",
+      specification: "100mg*14片",
+      unit: "盒",
+      price: 200,
+      isSinglePayment: true,
+      effectiveDate: "2024-01-01",
+      expiryDate: "2026-12-31",
+      applicableDiseases: ["D001"],
+      allowedInstitutions: ["H001"],
+      reimbursementRatio: 0.6,
+    },
+  ];
+  medicines.forEach((m) => repository.addMedicine(m));
+}
+
+function createResidentPerson(
+  id: string,
+  name: string,
+  diseaseIds: string[],
+): InsuredPerson {
+  return {
+    id,
+    name,
+    idCard: "test-" + id,
+    insuranceType: InsuranceType.RESIDENT,
+    annualReimbursedAmount: 0,
+    annualDeductiblePaid: 0,
+    annualLimit: 2000,
+    deductible: 300,
+    reimbursementRatio: 0.5,
+    diseaseRecords: diseaseIds.map((did) => ({
+      diseaseId: did,
+      diseaseName: did,
+      registeredAt: "2024-01-01",
+      isActive: true,
+    })),
+  };
+}
+
+describe("ClaimCalculationEngine", () => {
+  beforeEach(() => {
+    setupTestData();
+  });
+
+  afterEach(() => {
+    (repository as any).insuredPersons.clear();
+    (repository as any).medicineCatalogs.clear();
+    (repository as any).institutions.clear();
+    (repository as any).purchaseRecords.clear();
+    (repository as any).diseases.clear();
+  });
+
+  test("起付线内全部自付", () => {
+    const person = createResidentPerson("P001", "测试人", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P001",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.totalAmount).toBe(150);
+    expect(result.deductibleAmount).toBe(150);
+    expect(result.deductibleRemaining).toBe(150);
+    expect(result.reimbursableAmount).toBe(0);
+    expect(result.selfPayAmount).toBe(150);
+  });
+
+  test("超过起付线部分按比例报销（居民50%）", () => {
+    const person = createResidentPerson("P002", "测试人2", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items1: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    claimService.registerPurchase(
+      "P002",
+      "H001",
+      "D001",
+      items1,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    const items2: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const result = claimService.registerPurchase(
+      "P002",
+      "H001",
+      "D001",
+      items2,
+      "2025-06-15",
+      ChannelType.HOSPITAL,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.deductibleAmount).toBe(0);
+    expect(result.deductibleRemaining).toBe(300);
+    expect(result.reimbursableAmount).toBe(150);
+    expect(result.selfPayAmount).toBe(150);
+  });
+
+  test("未备案病种全部自费", () => {
+    const person = createResidentPerson("P003", "测试人3", []);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P003",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.reimbursableAmount).toBe(0);
+    expect(result.selfPayAmount).toBe(150);
+    expect(result.nonReimbursableReasons).toContain("病种未备案");
+  });
+
+  test("非定点机构全部自费", () => {
+    const person = createResidentPerson("P004", "测试人4", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P004",
+      "P002",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.PHARMACY,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.reimbursableAmount).toBe(0);
+    expect(result.selfPayAmount).toBe(150);
+    expect(result.nonReimbursableReasons).toContain("非定点医疗机构");
+  });
+
+  test("药品不适用病种不予报销", () => {
+    const person = createResidentPerson("P005", "测试人5", ["D001", "D002"]);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+      {
+        medicineId: "M002",
+        medicineName: "盐酸二甲双胍片",
+        quantity: 5,
+        unitPrice: 20,
+        totalAmount: 100,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P005",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.details[0].reimbursableAmount).toBe(150);
+    expect(result.details[1].reimbursableAmount).toBe(0);
+    expect(result.details[1].nonReimbursableReasons).toContain(
+      "药品不适用该病种",
+    );
+  });
+
+  test("单独支付药品按单独比例报销", () => {
+    const person = createResidentPerson("P006", "测试人6", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M003",
+        medicineName: "沙库巴曲缬沙坦钠片",
+        quantity: 5,
+        unitPrice: 200,
+        totalAmount: 1000,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P006",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.details[0].isSinglePayment).toBe(true);
+    expect(result.details[0].reimbursementRatio).toBe(0.6);
+    expect(result.reimbursableAmount).toBe(600);
+  });
+
+  test("退费后金额回滚", () => {
+    const person = createResidentPerson("P007", "测试人7", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P007",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+    expect(result.reimbursableAmount).toBe(150);
+
+    const personAfter = repository.getInsuredPerson("P007");
+    expect(personAfter?.annualReimbursedAmount).toBe(150);
+
+    const refundResult = claimService.refund(result.recordId);
+    expect(refundResult).not.toBeNull();
+    expect(refundResult?.reimbursableAmount).toBe(-150);
+
+    const personAfterRefund = repository.getInsuredPerson("P007");
+    expect(personAfterRefund?.annualReimbursedAmount).toBe(0);
+  });
+
+  test("年度限额限制", () => {
+    const person = createResidentPerson("P008", "测试人8", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    person.annualReimbursedAmount = 1900;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P008",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    expect(result.isSuccess).toBe(true);
+    expect(result.annualReimbursedAfter).toBe(2000);
+    expect(result.annualLimitRemaining).toBe(0);
+    expect(result.nonReimbursableReasons).toContain("超出年度限额");
+  });
+
+  test("年度汇总统计正确", () => {
+    const person = createResidentPerson("P009", "测试人9", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    claimService.registerPurchase(
+      "P009",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+    claimService.registerPurchase(
+      "P009",
+      "H001",
+      "D001",
+      items,
+      "2025-06-15",
+      ChannelType.HOSPITAL,
+    );
+
+    const summary = queryService.getAnnualSummary("P009");
+
+    expect(summary.totalAmount).toBe(600);
+    expect(summary.reimbursableAmount).toBe(300);
+    expect(summary.recordCount).toBe(2);
+  });
+
+  test("按病种汇总统计正确", () => {
+    const person = createResidentPerson("P010", "测试人10", ["D001", "D002"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items1: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+    claimService.registerPurchase(
+      "P010",
+      "H001",
+      "D001",
+      items1,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    const items2: PurchaseItem[] = [
+      {
+        medicineId: "M002",
+        medicineName: "盐酸二甲双胍片",
+        quantity: 5,
+        unitPrice: 20,
+        totalAmount: 100,
+      },
+    ];
+    claimService.registerPurchase(
+      "P010",
+      "H001",
+      "D002",
+      items2,
+      "2025-06-02",
+      ChannelType.HOSPITAL,
+    );
+
+    const summary = queryService.getDiseaseSummary("P010");
+
+    expect(summary.length).toBe(2);
+    const d001 = summary.find((d) => d.diseaseId === "D001");
+    const d002 = summary.find((d) => d.diseaseId === "D002");
+    expect(d001?.totalAmount).toBe(150);
+    expect(d001?.reimbursableAmount).toBe(75);
+    expect(d002?.totalAmount).toBe(100);
+    expect(d002?.reimbursableAmount).toBe(50);
+  });
+
+  test("退费后统计不计入", () => {
+    const person = createResidentPerson("P011", "测试人11", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P011",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    const summaryBefore = queryService.getAnnualSummary("P011");
+    expect(summaryBefore.recordCount).toBe(1);
+    expect(summaryBefore.reimbursableAmount).toBe(150);
+
+    claimService.refund(result.recordId);
+
+    const summaryAfter = queryService.getAnnualSummary("P011");
+    expect(summaryAfter.recordCount).toBe(0);
+    expect(summaryAfter.reimbursableAmount).toBe(0);
+  });
+
+  test("报销轨迹包含所有记录", () => {
+    const person = createResidentPerson("P012", "测试人12", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const result = claimService.registerPurchase(
+      "P012",
+      "H001",
+      "D001",
+      items,
+      "2025-06-01",
+      ChannelType.HOSPITAL,
+    );
+
+    claimService.refund(result.recordId);
+
+    const trajectory = queryService.getReimbursementTrajectory("P012");
+    expect(trajectory.length).toBe(2);
+  });
+});
