@@ -301,7 +301,8 @@ describe("ClaimCalculationEngine", () => {
     );
 
     expect(result.isSuccess).toBe(true);
-    expect(result.details[0].reimbursableAmount).toBe(150);
+    expect(result.details[0].baseReimbursableAmount).toBe(150);
+    expect(result.details[0].reimbursableAmount).toBe(0);
     expect(result.details[1].reimbursableAmount).toBe(0);
     expect(result.details[1].nonReimbursableReasons).toContain(
       "药品不适用该病种",
@@ -966,5 +967,313 @@ describe("AnnualSimulation", () => {
     expect(
       result.steps[1].notes.some((n: string) => n.includes("恢复可用")),
     ).toBe(true);
+  });
+
+  test("模拟 - 冲正中间记录：后续记录被重新核算（起付线场景）", () => {
+    const person = createResidentPerson("S010", "模拟人10", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const itemsA: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const itemsB: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S010", "冲正中间-起付线", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        itemsA,
+        "2025-05-01",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        itemsB,
+        "2025-05-15",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createRefundAction(0, "2025-05-20"),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.totalSteps).toBe(3);
+    expect(result.successSteps).toBe(3);
+
+    const step1Before = result.steps[1].stateBefore;
+    const step1After = result.steps[1].stateAfter;
+
+    expect(step1Before.annualDeductiblePaid).toBe(300);
+    expect(step1After.annualDeductiblePaid).toBe(300);
+    expect(result.steps[1].calculationResult?.reimbursableAmount).toBe(150);
+    expect(result.steps[1].calculationResult?.deductibleAmount).toBe(0);
+
+    const step2After = result.steps[2].stateAfter;
+    expect(step2After.annualDeductiblePaid).toBe(300);
+    expect(step2After.annualReimbursedAmount).toBe(0);
+
+    expect(result.finalState.annualReimbursedAmount).toBe(0);
+    expect(result.finalState.annualDeductiblePaid).toBe(300);
+
+    expect(result.annualSummary.recordCount).toBe(1);
+    expect(result.annualSummary.totalAmount).toBe(300);
+    expect(result.annualSummary.reimbursableAmount).toBe(0);
+    expect(result.annualSummary.selfPayAmount).toBe(300);
+  });
+
+  test("模拟 - 冲正中间记录：后续记录重新核算（年度限额场景）", () => {
+    const person = createResidentPerson("S011", "模拟人11", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    person.annualReimbursedAmount = 1850;
+    repository.addInsuredPerson(person);
+
+    const itemsA: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const itemsB: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S011", "冲正中间-限额", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        itemsA,
+        "2025-05-01",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        itemsB,
+        "2025-05-15",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createRefundAction(0, "2025-05-20"),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.totalSteps).toBe(3);
+    expect(result.successSteps).toBe(3);
+
+    const step1Before = result.steps[1].stateBefore;
+    const step1After = result.steps[1].stateAfter;
+
+    expect(step1Before.annualReimbursedAmount).toBe(2000);
+    expect(step1After.annualReimbursedAmount).toBe(2000);
+    expect(step1After.annualLimitRemaining).toBe(0);
+    expect(result.steps[1].calculationResult?.nonReimbursableReasons).toContain(
+      "超出年度限额",
+    );
+
+    const step2After = result.steps[2].stateAfter;
+    expect(step2After.annualReimbursedAmount).toBe(2000);
+    expect(step2After.annualLimitRemaining).toBe(0);
+
+    expect(result.finalState.annualReimbursedAmount).toBe(2000);
+    expect(result.annualSummary.recordCount).toBe(1);
+    expect(result.annualSummary.reimbursableAmount).toBe(150);
+    expect(result.annualSummary.selfPayAmount).toBe(150);
+  });
+
+  test("真实ClaimService - 多次购药叠加退费后口径一致", () => {
+    const person = createResidentPerson("P999", "一致性测试", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const itemsA: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const itemsB: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const resultA = claimService.registerPurchase(
+      "P999",
+      "H001",
+      "D001",
+      itemsA,
+      "2025-05-01",
+      ChannelType.HOSPITAL,
+    );
+    expect(resultA.deductibleAmount).toBe(300);
+    expect(resultA.reimbursableAmount).toBe(0);
+
+    const resultB = claimService.registerPurchase(
+      "P999",
+      "H001",
+      "D001",
+      itemsB,
+      "2025-05-15",
+      ChannelType.HOSPITAL,
+    );
+    expect(resultB.deductibleAmount).toBe(0);
+    expect(resultB.reimbursableAmount).toBe(150);
+    expect(resultB.selfPayAmount).toBe(150);
+
+    const personBeforeRefund = repository.getInsuredPerson("P999")!;
+    expect(personBeforeRefund.annualDeductiblePaid).toBe(300);
+    expect(personBeforeRefund.annualReimbursedAmount).toBe(150);
+
+    const summaryBefore = queryService.getAnnualSummary("P999");
+    expect(summaryBefore.totalAmount).toBe(600);
+    expect(summaryBefore.reimbursableAmount).toBe(150);
+    expect(summaryBefore.selfPayAmount).toBe(450);
+    expect(summaryBefore.recordCount).toBe(2);
+
+    claimService.refund(resultA.recordId);
+
+    const personAfterRefund = repository.getInsuredPerson("P999")!;
+    expect(personAfterRefund.annualDeductiblePaid).toBe(300);
+    expect(personAfterRefund.annualReimbursedAmount).toBe(0);
+
+    const records = repository.getActiveRecordsByInsuredPerson("P999");
+    expect(records.length).toBe(1);
+    const remainingResult = records[0].calculationResult!;
+    expect(remainingResult.deductibleAmount).toBe(300);
+    expect(remainingResult.reimbursableAmount).toBe(0);
+    expect(remainingResult.selfPayAmount).toBe(300);
+
+    const summaryAfter = queryService.getAnnualSummary("P999");
+    expect(summaryAfter.totalAmount).toBe(300);
+    expect(summaryAfter.reimbursableAmount).toBe(0);
+    expect(summaryAfter.selfPayAmount).toBe(300);
+    expect(summaryAfter.recordCount).toBe(1);
+
+    const diseaseSummary = queryService.getDiseaseSummary("P999");
+    expect(diseaseSummary.length).toBe(1);
+    expect(diseaseSummary[0].totalAmount).toBe(300);
+    expect(diseaseSummary[0].reimbursableAmount).toBe(0);
+    expect(diseaseSummary[0].selfPayAmount).toBe(300);
+
+    const medicineSummary = queryService.getMedicineSummary("P999");
+    expect(medicineSummary.length).toBe(1);
+    expect(medicineSummary[0].totalAmount).toBe(300);
+    expect(medicineSummary[0].reimbursableAmount).toBe(0);
+    expect(medicineSummary[0].selfPayAmount).toBe(300);
+
+    const institutionSummary = queryService.getInstitutionSummary("P999");
+    expect(institutionSummary.length).toBe(1);
+    expect(institutionSummary[0].totalAmount).toBe(300);
+    expect(institutionSummary[0].reimbursableAmount).toBe(0);
+    expect(institutionSummary[0].selfPayAmount).toBe(300);
+
+    expect(personAfterRefund.annualReimbursedAmount).toBe(
+      summaryAfter.reimbursableAmount,
+    );
+    expect(
+      personAfterRefund.annualLimit - personAfterRefund.annualReimbursedAmount,
+    ).toBe(remainingResult.annualLimitRemaining);
+  });
+
+  test("真实ClaimService - 年度限额场景退费后所有口径同步恢复", () => {
+    const person = createResidentPerson("P998", "限额退费测试", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    person.annualReimbursedAmount = 1700;
+    repository.addInsuredPerson(person);
+
+    const itemsA: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const itemsB: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const resultA = claimService.registerPurchase(
+      "P998",
+      "H001",
+      "D001",
+      itemsA,
+      "2025-05-01",
+      ChannelType.HOSPITAL,
+    );
+    expect(resultA.reimbursableAmount).toBe(150);
+    expect(resultA.annualReimbursedAfter).toBe(1850);
+    expect(resultA.annualLimitRemaining).toBe(150);
+
+    const resultB = claimService.registerPurchase(
+      "P998",
+      "H001",
+      "D001",
+      itemsB,
+      "2025-05-15",
+      ChannelType.HOSPITAL,
+    );
+    expect(resultB.reimbursableAmount).toBe(150);
+    expect(resultB.annualReimbursedAfter).toBe(2000);
+    expect(resultB.annualLimitRemaining).toBe(0);
+
+    claimService.refund(resultA.recordId);
+
+    const personAfter = repository.getInsuredPerson("P998")!;
+    expect(personAfter.annualReimbursedAmount).toBe(1850);
+    expect(personAfter.annualLimit - personAfter.annualReimbursedAmount).toBe(
+      150,
+    );
+
+    const summary = queryService.getAnnualSummary("P998");
+    expect(summary.reimbursableAmount).toBe(150);
+    expect(summary.selfPayAmount).toBe(150);
+    expect(summary.totalAmount).toBe(300);
+
+    const records = repository.getActiveRecordsByInsuredPerson("P998");
+    expect(records[0].calculationResult!.annualLimitRemaining).toBe(150);
+    expect(records[0].calculationResult!.reimbursableAmount).toBe(150);
+    expect(records[0].calculationResult!.selfPayAmount).toBe(150);
+
+    expect(personAfter.annualReimbursedAmount).toBe(
+      1700 + summary.reimbursableAmount,
+    );
   });
 });

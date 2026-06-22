@@ -1,6 +1,7 @@
 import {
   SimulationPlan,
   SimulationPlanActionType,
+  SimulationPlanAction,
   SimulationPlanPurchaseAction,
   SimulationPlanRefundAction,
   SimulationStepResult,
@@ -35,70 +36,139 @@ export class SimulationService {
       annualLimitRemaining: person.annualLimit - person.annualReimbursedAmount,
     };
 
-    let currentState: CalculationStateSnapshot = { ...initialState };
-    const steps: SimulationStepResult[] = [];
-    const activePurchaseMap = new Map<number, CalculationResult>();
-    const activeItems: Array<{
+    const refundedPurchaseIndices = new Set<number>();
+    const processedRefundSteps = new Map<number, SimulationStepResult>();
+
+    let replayFromScratch = false;
+    let steps: SimulationStepResult[] = [];
+    let activePurchaseMap = new Map<number, CalculationResult>();
+    let activeItems: Array<{
       calcResult: CalculationResult;
       action: SimulationPlanPurchaseAction;
     }> = [];
+    let currentState: CalculationStateSnapshot = { ...initialState };
+
+    do {
+      replayFromScratch = false;
+      steps = [];
+      activePurchaseMap = new Map();
+      activeItems = [];
+      currentState = { ...initialState };
+
+      for (let i = 0; i < plan.actions.length; i++) {
+        const action = plan.actions[i];
+        const stateBefore: CalculationStateSnapshot = { ...currentState };
+        const stepNotes: string[] = [];
+
+        if (action.type === SimulationPlanActionType.PURCHASE) {
+          const step = this.processPurchaseAction(
+            i,
+            action,
+            person,
+            stateBefore,
+            stepNotes,
+          );
+          steps.push(step);
+
+          if (step.isSuccess && step.calculationResult) {
+            currentState = { ...step.stateAfter };
+            if (!refundedPurchaseIndices.has(i)) {
+              activePurchaseMap.set(i, step.calculationResult);
+              activeItems.push({ calcResult: step.calculationResult, action });
+            }
+          }
+        } else if (action.type === SimulationPlanActionType.REFUND) {
+          const targetIdx = action.targetStepIndex;
+          const cached = processedRefundSteps.get(i);
+
+          let step: SimulationStepResult;
+          if (cached) {
+            step = cached;
+          } else {
+            step = this.processRefundAction(
+              i,
+              action,
+              person,
+              stateBefore,
+              stepNotes,
+              activePurchaseMap,
+              initialState,
+              plan.actions,
+            );
+          }
+          steps.push(step);
+
+          if (step.isSuccess && step.calculationResult) {
+            if (!cached) {
+              processedRefundSteps.set(i, step);
+              if (refundedPurchaseIndices.has(targetIdx)) {
+                // 理论上不会走这里，防止双重处理
+              } else {
+                refundedPurchaseIndices.add(targetIdx);
+                replayFromScratch = true;
+                activePurchaseMap.delete(targetIdx);
+                const targetAction = plan.actions[
+                  targetIdx
+                ] as SimulationPlanPurchaseAction;
+                if (targetAction) {
+                  const idx = activeItems.findIndex(
+                    (ai) =>
+                      ai.calcResult.recordId ===
+                      step.calculationResult?.recordId?.replace(/-REFUND$/, ""),
+                  );
+                  if (idx >= 0) {
+                    activeItems.splice(idx, 1);
+                  }
+                }
+              }
+            }
+            currentState = { ...step.stateAfter };
+          }
+
+          if (replayFromScratch) {
+            break;
+          }
+        }
+      }
+    } while (replayFromScratch);
+
+    const recalcActiveItems: Array<{
+      calcResult: CalculationResult;
+      action: SimulationPlanPurchaseAction;
+    }> = [];
+    let recalcFinalState: CalculationStateSnapshot = { ...initialState };
 
     for (let i = 0; i < plan.actions.length; i++) {
       const action = plan.actions[i];
-      const stateBefore: CalculationStateSnapshot = { ...currentState };
-      const stepNotes: string[] = [];
+      if (action.type !== SimulationPlanActionType.PURCHASE) continue;
+      if (refundedPurchaseIndices.has(i)) continue;
 
-      if (action.type === SimulationPlanActionType.PURCHASE) {
-        const step = this.processPurchaseAction(
-          i,
-          action,
-          person,
-          stateBefore,
-          stepNotes,
+      const recordId = `SIM-${i + 1}-RECALC`;
+      try {
+        const { result, stateAfter } = this.engine.calculateWithState(
+          recordId,
+          person.id,
+          action.institutionId,
+          action.diseaseId,
+          action.items,
+          action.purchaseDate,
+          recalcFinalState,
         );
-        steps.push(step);
 
-        if (step.isSuccess && step.calculationResult) {
-          activePurchaseMap.set(i, step.calculationResult);
-          activeItems.push({ calcResult: step.calculationResult, action });
-          currentState = { ...step.stateAfter };
+        if (result.isSuccess) {
+          recalcActiveItems.push({ calcResult: result, action });
+          recalcFinalState = stateAfter;
         }
-      } else if (action.type === SimulationPlanActionType.REFUND) {
-        const step = this.processRefundAction(
-          i,
-          action,
-          person,
-          stateBefore,
-          stepNotes,
-          activePurchaseMap,
-        );
-        steps.push(step);
-
-        if (step.isSuccess && step.calculationResult) {
-          const targetAction = plan.actions[
-            action.targetStepIndex
-          ] as SimulationPlanPurchaseAction;
-          if (targetAction) {
-            const idx = activeItems.findIndex(
-              (ai) =>
-                ai.calcResult.recordId ===
-                step.calculationResult?.recordId?.replace(/-REFUND$/, ""),
-            );
-            if (idx >= 0) {
-              activeItems.splice(idx, 1);
-            }
-          }
-          activePurchaseMap.delete(action.targetStepIndex);
-          currentState = { ...step.stateAfter };
-        }
+      } catch {
+        // 忽略重算异常，理论上不会发生
       }
     }
 
     const trajectory = this.buildTrajectory(steps);
-    const annualSummary = this.buildAnnualSummary(activeItems);
-    const diseaseSummary = this.buildDiseaseSummary(activeItems);
-    const medicineSummary = this.buildMedicineSummary(activeItems);
-    const institutionSummary = this.buildInstitutionSummary(activeItems);
+    const annualSummary = this.buildAnnualSummary(recalcActiveItems);
+    const diseaseSummary = this.buildDiseaseSummary(recalcActiveItems);
+    const medicineSummary = this.buildMedicineSummary(recalcActiveItems);
+    const institutionSummary = this.buildInstitutionSummary(recalcActiveItems);
 
     let successSteps = 0;
     let failedSteps = 0;
@@ -117,7 +187,7 @@ export class SimulationService {
       reimbursementRatio: person.reimbursementRatio,
       steps,
       initialState,
-      finalState: currentState,
+      finalState: recalcFinalState,
       trajectory,
       annualSummary,
       diseaseSummary,
@@ -229,10 +299,11 @@ export class SimulationService {
     stateBefore: CalculationStateSnapshot,
     stepNotes: string[],
     activePurchaseMap: Map<number, CalculationResult>,
+    initialState: CalculationStateSnapshot,
+    allActions: SimulationPlanAction[],
   ): SimulationStepResult {
     const targetResult = activePurchaseMap.get(action.targetStepIndex);
     const actionDescription = `退费 - 冲正第 ${action.targetStepIndex + 1} 步购药 (${action.refundDate})`;
-
     let calcResult: CalculationResult | null = null;
     let stateAfter: CalculationStateSnapshot = { ...stateBefore };
     let isSuccess = true;
@@ -249,27 +320,34 @@ export class SimulationService {
     } else {
       const refundRecordId = `${targetResult.recordId}-REFUND`;
 
-      const newDeductiblePaid = Math.max(
-        0,
-        Math.round(
-          (stateBefore.annualDeductiblePaid - targetResult.deductibleAmount) *
-            100,
-        ) / 100,
-      );
-      const newReimbursedAmount = Math.max(
-        0,
-        Math.round(
-          (stateBefore.annualReimbursedAmount -
-            targetResult.reimbursableAmount) *
-            100,
-        ) / 100,
-      );
+      let rollingRecalc: CalculationStateSnapshot = { ...initialState };
+      for (let j = 0; j < stepIndex; j++) {
+        if (j === action.targetStepIndex) continue;
+        const prevAction = allActions[j];
+        if (prevAction.type !== SimulationPlanActionType.PURCHASE) continue;
+        const pa = prevAction as SimulationPlanPurchaseAction;
+        const { stateAfter: newState } = this.engine.calculateWithState(
+          `SIM-RECALC-${j}`,
+          person.id,
+          pa.institutionId,
+          pa.diseaseId,
+          pa.items,
+          pa.purchaseDate,
+          rollingRecalc,
+        );
+        rollingRecalc = newState;
+      }
       stateAfter = {
-        annualDeductiblePaid: newDeductiblePaid,
-        annualReimbursedAmount: newReimbursedAmount,
+        annualDeductiblePaid:
+          Math.round(rollingRecalc.annualDeductiblePaid * 100) / 100,
+        annualReimbursedAmount:
+          Math.round(rollingRecalc.annualReimbursedAmount * 100) / 100,
         annualLimitRemaining:
-          Math.round((person.annualLimit - newReimbursedAmount) * 100) / 100,
+          Math.round(rollingRecalc.annualLimitRemaining * 100) / 100,
       };
+
+      const newDeductiblePaid = stateAfter.annualDeductiblePaid;
+      const newReimbursedAmount = stateAfter.annualReimbursedAmount;
 
       const refundDetails = targetResult.details.map((d) => ({
         ...d,
@@ -357,18 +435,20 @@ export class SimulationService {
   ): AnnualSummary {
     let totalAmount = 0;
     let reimbursableAmount = 0;
+    let selfPayAmount = 0;
     let recordCount = 0;
 
     for (const { calcResult } of activeItems) {
       totalAmount += calcResult.totalAmount;
       reimbursableAmount += calcResult.reimbursableAmount;
+      selfPayAmount += calcResult.selfPayAmount;
       recordCount++;
     }
 
     return {
       totalAmount: Math.round(totalAmount * 100) / 100,
       reimbursableAmount: Math.round(reimbursableAmount * 100) / 100,
-      selfPayAmount: Math.round((totalAmount - reimbursableAmount) * 100) / 100,
+      selfPayAmount: Math.round(selfPayAmount * 100) / 100,
       recordCount,
     };
   }
@@ -386,6 +466,7 @@ export class SimulationService {
       if (existing) {
         existing.totalAmount += calcResult.totalAmount;
         existing.reimbursableAmount += calcResult.reimbursableAmount;
+        existing.selfPayAmount += calcResult.selfPayAmount;
         existing.recordCount++;
       } else {
         diseaseMap.set(action.diseaseId, {
@@ -393,6 +474,7 @@ export class SimulationService {
           diseaseName: calcResult.diseaseName,
           totalAmount: calcResult.totalAmount,
           reimbursableAmount: calcResult.reimbursableAmount,
+          selfPayAmount: calcResult.selfPayAmount,
           recordCount: 1,
         });
       }
@@ -402,6 +484,7 @@ export class SimulationService {
       ...d,
       totalAmount: Math.round(d.totalAmount * 100) / 100,
       reimbursableAmount: Math.round(d.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(d.selfPayAmount * 100) / 100,
     }));
   }
 
@@ -423,6 +506,7 @@ export class SimulationService {
           existing.totalQuantity += item.quantity;
           existing.totalAmount += item.totalAmount;
           existing.reimbursableAmount += detail?.reimbursableAmount || 0;
+          existing.selfPayAmount += detail?.selfPayAmount || 0;
         } else {
           medicineMap.set(item.medicineId, {
             medicineId: item.medicineId,
@@ -430,6 +514,7 @@ export class SimulationService {
             totalQuantity: item.quantity,
             totalAmount: item.totalAmount,
             reimbursableAmount: detail?.reimbursableAmount || 0,
+            selfPayAmount: detail?.selfPayAmount || 0,
           });
         }
       }
@@ -439,6 +524,7 @@ export class SimulationService {
       ...m,
       totalAmount: Math.round(m.totalAmount * 100) / 100,
       reimbursableAmount: Math.round(m.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(m.selfPayAmount * 100) / 100,
     }));
   }
 
@@ -455,6 +541,7 @@ export class SimulationService {
       if (existing) {
         existing.totalAmount += calcResult.totalAmount;
         existing.reimbursableAmount += calcResult.reimbursableAmount;
+        existing.selfPayAmount += calcResult.selfPayAmount;
         existing.recordCount++;
       } else {
         institutionMap.set(action.institutionId, {
@@ -463,6 +550,7 @@ export class SimulationService {
           institutionType: action.channelType,
           totalAmount: calcResult.totalAmount,
           reimbursableAmount: calcResult.reimbursableAmount,
+          selfPayAmount: calcResult.selfPayAmount,
           recordCount: 1,
         });
       }
@@ -472,6 +560,7 @@ export class SimulationService {
       ...i,
       totalAmount: Math.round(i.totalAmount * 100) / 100,
       reimbursableAmount: Math.round(i.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(i.selfPayAmount * 100) / 100,
     }));
   }
 

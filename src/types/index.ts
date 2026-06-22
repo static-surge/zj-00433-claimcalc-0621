@@ -94,6 +94,7 @@ export interface ReimbursementDetail {
   medicineId: string;
   medicineName: string;
   totalAmount: number;
+  baseReimbursableAmount: number;
   reimbursableAmount: number;
   selfPayAmount: number;
   nonReimbursableAmount: number;
@@ -134,6 +135,7 @@ export interface DiseaseSummary {
   diseaseName: string;
   totalAmount: number;
   reimbursableAmount: number;
+  selfPayAmount: number;
   recordCount: number;
 }
 
@@ -143,6 +145,7 @@ export interface MedicineSummary {
   totalQuantity: number;
   totalAmount: number;
   reimbursableAmount: number;
+  selfPayAmount: number;
 }
 
 export interface InstitutionSummary {
@@ -151,6 +154,7 @@ export interface InstitutionSummary {
   institutionType: ChannelType;
   totalAmount: number;
   reimbursableAmount: number;
+  selfPayAmount: number;
   recordCount: number;
 }
 

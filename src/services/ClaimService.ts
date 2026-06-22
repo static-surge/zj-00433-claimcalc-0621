@@ -4,6 +4,7 @@ import {
   CalculationResult,
   RecordStatus,
   ChannelType,
+  CalculationStateSnapshot,
 } from "../types";
 import { repository } from "../repository/DataRepository";
 import { claimEngine } from "../engine/ClaimCalculationEngine";
@@ -11,6 +12,21 @@ import { claimEngine } from "../engine/ClaimCalculationEngine";
 export class ClaimService {
   private repository = repository;
   private engine = claimEngine;
+  private personInitialStates = new Map<string, CalculationStateSnapshot>();
+
+  private ensureInitialState(insuredPersonId: string): void {
+    if (this.personInitialStates.has(insuredPersonId)) return;
+    const person = this.repository.getInsuredPerson(insuredPersonId);
+    if (!person) return;
+    this.personInitialStates.set(insuredPersonId, {
+      annualDeductiblePaid: Math.round(person.annualDeductiblePaid * 100) / 100,
+      annualReimbursedAmount:
+        Math.round(person.annualReimbursedAmount * 100) / 100,
+      annualLimitRemaining:
+        Math.round((person.annualLimit - person.annualReimbursedAmount) * 100) /
+        100,
+    });
+  }
 
   registerPurchase(
     insuredPersonId: string,
@@ -20,6 +36,7 @@ export class ClaimService {
     purchaseDate: string,
     channelType: ChannelType,
   ): CalculationResult {
+    this.ensureInitialState(insuredPersonId);
     const recordId = this.generateRecordId();
     const institution = this.repository.getInstitution(institutionId);
 
@@ -64,9 +81,9 @@ export class ClaimService {
       return null;
     }
 
-    const person = this.repository.getInsuredPerson(
-      originalRecord.insuredPersonId,
-    );
+    const insuredPersonId = originalRecord.insuredPersonId;
+    this.ensureInitialState(insuredPersonId);
+    const person = this.repository.getInsuredPerson(insuredPersonId);
     if (!person) {
       return null;
     }
@@ -76,25 +93,12 @@ export class ClaimService {
       return null;
     }
 
-    person.annualReimbursedAmount = Math.max(
-      0,
-      Math.round(
-        (person.annualReimbursedAmount - originalResult.reimbursableAmount) *
-          100,
-      ) / 100,
-    );
-
-    person.annualDeductiblePaid = Math.max(
-      0,
-      Math.round(
-        (person.annualDeductiblePaid - originalResult.deductibleAmount) * 100,
-      ) / 100,
-    );
-
-    this.repository.updateInsuredPerson(person);
-
     originalRecord.status = RecordStatus.REFUNDED;
     this.repository.addPurchaseRecord(originalRecord);
+
+    this.recalculateAllNormalRecords(insuredPersonId);
+
+    const updatedPerson = this.repository.getInsuredPerson(insuredPersonId)!;
 
     const refundItems: PurchaseItem[] = originalRecord.items.map((item) => ({
       ...item,
@@ -104,24 +108,28 @@ export class ClaimService {
 
     const refundDetails = originalResult.details.map((d) => ({
       ...d,
-      totalAmount: -d.totalAmount,
-      reimbursableAmount: -d.reimbursableAmount,
-      selfPayAmount: -d.selfPayAmount,
-      nonReimbursableAmount: -d.nonReimbursableAmount,
+      totalAmount: Math.round(-d.totalAmount * 100) / 100,
+      reimbursableAmount: Math.round(-d.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(-d.selfPayAmount * 100) / 100,
+      nonReimbursableAmount: Math.round(-d.nonReimbursableAmount * 100) / 100,
     }));
 
     const refundRecordId = this.generateRecordId();
     const refundResult: CalculationResult = {
       ...originalResult,
       recordId: refundRecordId,
-      totalAmount: -originalResult.totalAmount,
-      deductibleAmount: -originalResult.deductibleAmount,
-      deductibleRemaining: person.annualDeductiblePaid,
-      reimbursableAmount: -originalResult.reimbursableAmount,
-      selfPayAmount: -originalResult.selfPayAmount,
-      nonReimbursableAmount: -originalResult.nonReimbursableAmount,
-      annualReimbursedAfter: person.annualReimbursedAmount,
-      annualLimitRemaining: person.annualLimit - person.annualReimbursedAmount,
+      totalAmount: Math.round(-originalResult.totalAmount * 100) / 100,
+      deductibleAmount:
+        Math.round(-originalResult.deductibleAmount * 100) / 100,
+      deductibleRemaining: updatedPerson.annualDeductiblePaid,
+      reimbursableAmount:
+        Math.round(-originalResult.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(-originalResult.selfPayAmount * 100) / 100,
+      nonReimbursableAmount:
+        Math.round(-originalResult.nonReimbursableAmount * 100) / 100,
+      annualReimbursedAfter: updatedPerson.annualReimbursedAmount,
+      annualLimitRemaining:
+        updatedPerson.annualLimit - updatedPerson.annualReimbursedAmount,
       details: refundDetails,
       nonReimbursableReasons: ["退费冲正"],
     };
@@ -136,7 +144,7 @@ export class ClaimService {
       diseaseId: originalRecord.diseaseId,
       diseaseName: originalRecord.diseaseName,
       items: refundItems,
-      totalAmount: -originalRecord.totalAmount,
+      totalAmount: Math.round(-originalRecord.totalAmount * 100) / 100,
       status: RecordStatus.REFUNDED,
       originalRecordId: originalRecord.id,
       createdAt: new Date().toISOString(),
@@ -153,9 +161,9 @@ export class ClaimService {
       return null;
     }
 
-    const person = this.repository.getInsuredPerson(
-      originalRecord.insuredPersonId,
-    );
+    const insuredPersonId = originalRecord.insuredPersonId;
+    this.ensureInitialState(insuredPersonId);
+    const person = this.repository.getInsuredPerson(insuredPersonId);
     if (!person) {
       return null;
     }
@@ -165,45 +173,80 @@ export class ClaimService {
       return null;
     }
 
-    person.annualReimbursedAmount = Math.max(
-      0,
-      Math.round(
-        (person.annualReimbursedAmount - originalResult.reimbursableAmount) *
-          100,
-      ) / 100,
-    );
-    person.annualDeductiblePaid = Math.max(
-      0,
-      Math.round(
-        (person.annualDeductiblePaid - originalResult.deductibleAmount) * 100,
-      ) / 100,
-    );
-    this.repository.updateInsuredPerson(person);
-
     originalRecord.status = RecordStatus.REVERSED;
     this.repository.addPurchaseRecord(originalRecord);
 
+    this.recalculateAllNormalRecords(insuredPersonId);
+
+    const updatedPerson = this.repository.getInsuredPerson(insuredPersonId)!;
+
     const reverseDetails = originalResult.details.map((d) => ({
       ...d,
-      totalAmount: -d.totalAmount,
-      reimbursableAmount: -d.reimbursableAmount,
-      selfPayAmount: -d.selfPayAmount,
-      nonReimbursableAmount: -d.nonReimbursableAmount,
+      totalAmount: Math.round(-d.totalAmount * 100) / 100,
+      reimbursableAmount: Math.round(-d.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(-d.selfPayAmount * 100) / 100,
+      nonReimbursableAmount: Math.round(-d.nonReimbursableAmount * 100) / 100,
     }));
 
     return {
       ...originalResult,
-      totalAmount: -originalResult.totalAmount,
-      deductibleAmount: -originalResult.deductibleAmount,
-      deductibleRemaining: person.annualDeductiblePaid,
-      reimbursableAmount: -originalResult.reimbursableAmount,
-      selfPayAmount: -originalResult.selfPayAmount,
-      nonReimbursableAmount: -originalResult.nonReimbursableAmount,
-      annualReimbursedAfter: person.annualReimbursedAmount,
-      annualLimitRemaining: person.annualLimit - person.annualReimbursedAmount,
+      totalAmount: Math.round(-originalResult.totalAmount * 100) / 100,
+      deductibleAmount:
+        Math.round(-originalResult.deductibleAmount * 100) / 100,
+      deductibleRemaining: updatedPerson.annualDeductiblePaid,
+      reimbursableAmount:
+        Math.round(-originalResult.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(-originalResult.selfPayAmount * 100) / 100,
+      nonReimbursableAmount:
+        Math.round(-originalResult.nonReimbursableAmount * 100) / 100,
+      annualReimbursedAfter: updatedPerson.annualReimbursedAmount,
+      annualLimitRemaining:
+        updatedPerson.annualLimit - updatedPerson.annualReimbursedAmount,
       details: reverseDetails,
       nonReimbursableReasons: ["红冲撤销"],
     };
+  }
+
+  private recalculateAllNormalRecords(insuredPersonId: string): void {
+    const person = this.repository.getInsuredPerson(insuredPersonId);
+    if (!person) return;
+
+    this.ensureInitialState(insuredPersonId);
+    const initState = this.personInitialStates.get(insuredPersonId)!;
+
+    const allRecords =
+      this.repository.getPurchaseRecordsByInsuredPerson(insuredPersonId);
+    const normalRecords = allRecords.filter(
+      (r) => r.status === RecordStatus.NORMAL,
+    );
+
+    let rollingState: CalculationStateSnapshot = {
+      annualDeductiblePaid: initState.annualDeductiblePaid,
+      annualReimbursedAmount: initState.annualReimbursedAmount,
+      annualLimitRemaining:
+        person.annualLimit - initState.annualReimbursedAmount,
+    };
+
+    for (const record of normalRecords) {
+      const { result, stateAfter } = this.engine.calculateWithState(
+        record.id,
+        insuredPersonId,
+        record.institutionId,
+        record.diseaseId,
+        record.items,
+        record.purchaseDate,
+        rollingState,
+      );
+
+      record.calculationResult = result;
+      this.repository.addPurchaseRecord(record);
+
+      rollingState = stateAfter;
+    }
+
+    person.annualDeductiblePaid = rollingState.annualDeductiblePaid;
+    person.annualReimbursedAmount = rollingState.annualReimbursedAmount;
+    this.repository.updateInsuredPerson(person);
   }
 
   private updatePersonAnnualAmount(

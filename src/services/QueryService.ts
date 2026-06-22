@@ -45,12 +45,14 @@ export class QueryService {
       this.repository.getActiveRecordsByInsuredPerson(insuredPersonId);
     let totalAmount = 0;
     let reimbursableAmount = 0;
+    let selfPayAmount = 0;
     let recordCount = 0;
 
     for (const record of records) {
       if (record.calculationResult) {
         totalAmount += record.calculationResult.totalAmount;
         reimbursableAmount += record.calculationResult.reimbursableAmount;
+        selfPayAmount += record.calculationResult.selfPayAmount;
         recordCount++;
       }
     }
@@ -58,7 +60,7 @@ export class QueryService {
     return {
       totalAmount: Math.round(totalAmount * 100) / 100,
       reimbursableAmount: Math.round(reimbursableAmount * 100) / 100,
-      selfPayAmount: Math.round((totalAmount - reimbursableAmount) * 100) / 100,
+      selfPayAmount: Math.round(selfPayAmount * 100) / 100,
       recordCount,
     };
   }
@@ -76,6 +78,7 @@ export class QueryService {
         existing.totalAmount += record.calculationResult.totalAmount;
         existing.reimbursableAmount +=
           record.calculationResult.reimbursableAmount;
+        existing.selfPayAmount += record.calculationResult.selfPayAmount;
         existing.recordCount++;
       } else {
         diseaseMap.set(record.diseaseId, {
@@ -83,6 +86,7 @@ export class QueryService {
           diseaseName: record.diseaseName,
           totalAmount: record.calculationResult.totalAmount,
           reimbursableAmount: record.calculationResult.reimbursableAmount,
+          selfPayAmount: record.calculationResult.selfPayAmount,
           recordCount: 1,
         });
       }
@@ -92,6 +96,7 @@ export class QueryService {
       ...d,
       totalAmount: Math.round(d.totalAmount * 100) / 100,
       reimbursableAmount: Math.round(d.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(d.selfPayAmount * 100) / 100,
     }));
   }
 
@@ -112,6 +117,7 @@ export class QueryService {
           existing.totalQuantity += item.quantity;
           existing.totalAmount += item.totalAmount;
           existing.reimbursableAmount += detail?.reimbursableAmount || 0;
+          existing.selfPayAmount += detail?.selfPayAmount || 0;
         } else {
           medicineMap.set(item.medicineId, {
             medicineId: item.medicineId,
@@ -119,6 +125,7 @@ export class QueryService {
             totalQuantity: item.quantity,
             totalAmount: item.totalAmount,
             reimbursableAmount: detail?.reimbursableAmount || 0,
+            selfPayAmount: detail?.selfPayAmount || 0,
           });
         }
       }
@@ -128,6 +135,7 @@ export class QueryService {
       ...m,
       totalAmount: Math.round(m.totalAmount * 100) / 100,
       reimbursableAmount: Math.round(m.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(m.selfPayAmount * 100) / 100,
     }));
   }
 
@@ -144,6 +152,7 @@ export class QueryService {
         existing.totalAmount += record.calculationResult.totalAmount;
         existing.reimbursableAmount +=
           record.calculationResult.reimbursableAmount;
+        existing.selfPayAmount += record.calculationResult.selfPayAmount;
         existing.recordCount++;
       } else {
         institutionMap.set(record.institutionId, {
@@ -152,6 +161,7 @@ export class QueryService {
           institutionType: record.channelType,
           totalAmount: record.calculationResult.totalAmount,
           reimbursableAmount: record.calculationResult.reimbursableAmount,
+          selfPayAmount: record.calculationResult.selfPayAmount,
           recordCount: 1,
         });
       }
@@ -161,6 +171,7 @@ export class QueryService {
       ...i,
       totalAmount: Math.round(i.totalAmount * 100) / 100,
       reimbursableAmount: Math.round(i.reimbursableAmount * 100) / 100,
+      selfPayAmount: Math.round(i.selfPayAmount * 100) / 100,
     }));
   }
 

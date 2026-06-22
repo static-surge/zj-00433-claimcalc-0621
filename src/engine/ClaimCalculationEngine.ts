@@ -212,6 +212,103 @@ export class ClaimCalculationEngine {
     );
     deductibleRemaining = Math.round(deductibleRemaining * 100) / 100;
 
+    const finalReimbursableRawBeforeLimit =
+      normalFinalReimbursable + singlePaymentReimbursable;
+    const nonReimbursableTotal =
+      totalNonReimbursable +
+      Math.max(0, annualReimbursedAfterRaw - person.annualLimit);
+
+    const normalDetailIndices: number[] = [];
+    const singleDetailIndices: number[] = [];
+    let normalDetailReimbBaseTotal = 0;
+    let singleDetailReimbBaseTotal = 0;
+
+    for (let idx = 0; idx < details.length; idx++) {
+      const d = details[idx];
+      if (d.baseReimbursableAmount > 0) {
+        if (d.isSinglePayment) {
+          singleDetailIndices.push(idx);
+          singleDetailReimbBaseTotal +=
+            d.baseReimbursableAmount * d.reimbursementRatio;
+        } else {
+          normalDetailIndices.push(idx);
+          normalDetailReimbBaseTotal += d.baseReimbursableAmount;
+        }
+      }
+    }
+
+    let finalSingleReimbursableTotal = 0;
+    let finalNormalReimbursableTotal = 0;
+    if (finalReimbursableRawBeforeLimit > 0) {
+      const singleShare =
+        singlePaymentReimbursable / finalReimbursableRawBeforeLimit;
+      const normalShare =
+        normalFinalReimbursable / finalReimbursableRawBeforeLimit;
+      finalSingleReimbursableTotal =
+        Math.round(finalReimbursable * singleShare * 100) / 100;
+      finalNormalReimbursableTotal =
+        Math.round(finalReimbursable * normalShare * 100) / 100;
+      const roundDiff =
+        Math.round(
+          (finalReimbursable -
+            finalSingleReimbursableTotal -
+            finalNormalReimbursableTotal) *
+            100,
+        ) / 100;
+      finalNormalReimbursableTotal =
+        Math.round((finalNormalReimbursableTotal + roundDiff) * 100) / 100;
+    }
+
+    let accumSingleReimb = 0;
+    for (let i = 0; i < singleDetailIndices.length; i++) {
+      const idx = singleDetailIndices[i];
+      const d = details[idx];
+      const base = d.baseReimbursableAmount * d.reimbursementRatio;
+      const weight =
+        singleDetailReimbBaseTotal > 0 ? base / singleDetailReimbBaseTotal : 0;
+      const allocatedReimb =
+        i === singleDetailIndices.length - 1
+          ? Math.round(
+              (finalSingleReimbursableTotal - accumSingleReimb) * 100,
+            ) / 100
+          : Math.round(finalSingleReimbursableTotal * weight * 100) / 100;
+      const actualReimb = Math.max(0, allocatedReimb);
+      d.reimbursableAmount = Math.round(actualReimb * 100) / 100;
+      accumSingleReimb =
+        Math.round((accumSingleReimb + actualReimb) * 100) / 100;
+      d.selfPayAmount =
+        Math.round((d.totalAmount - d.reimbursableAmount) * 100) / 100;
+    }
+
+    let accumNormalReimb = 0;
+    for (let i = 0; i < normalDetailIndices.length; i++) {
+      const idx = normalDetailIndices[i];
+      const d = details[idx];
+      const weight =
+        normalDetailReimbBaseTotal > 0
+          ? d.baseReimbursableAmount / normalDetailReimbBaseTotal
+          : 0;
+      const allocatedReimb =
+        i === normalDetailIndices.length - 1
+          ? Math.round(
+              (finalNormalReimbursableTotal - accumNormalReimb) * 100,
+            ) / 100
+          : Math.round(finalNormalReimbursableTotal * weight * 100) / 100;
+      const actualReimb = Math.max(0, allocatedReimb);
+      d.reimbursableAmount = Math.round(actualReimb * 100) / 100;
+      accumNormalReimb =
+        Math.round((accumNormalReimb + actualReimb) * 100) / 100;
+      d.selfPayAmount =
+        Math.round((d.totalAmount - d.reimbursableAmount) * 100) / 100;
+    }
+
+    for (const d of details) {
+      d.totalAmount = Math.round(d.totalAmount * 100) / 100;
+      d.reimbursableAmount = Math.round(d.reimbursableAmount * 100) / 100;
+      d.selfPayAmount = Math.round(d.selfPayAmount * 100) / 100;
+      d.nonReimbursableAmount = Math.round(d.nonReimbursableAmount * 100) / 100;
+    }
+
     const result: CalculationResult = {
       recordId,
       insuredPersonId,
@@ -224,9 +321,7 @@ export class ClaimCalculationEngine {
       deductibleRemaining,
       reimbursableAmount: finalReimbursable,
       selfPayAmount: finalSelfPay,
-      nonReimbursableAmount:
-        totalNonReimbursable +
-        Math.max(0, annualReimbursedAfterRaw - person.annualLimit),
+      nonReimbursableAmount: nonReimbursableTotal,
       annualLimitRemaining,
       annualReimbursedAfter,
       details,
@@ -315,6 +410,7 @@ export class ClaimCalculationEngine {
       medicineId: item.medicineId,
       medicineName: medicine?.name || item.medicineName,
       totalAmount: Math.round(totalAmount * 100) / 100,
+      baseReimbursableAmount: Math.round(reimbursableAmount * 100) / 100,
       reimbursableAmount: Math.round(reimbursableAmount * 100) / 100,
       selfPayAmount: Math.round(selfPayAmount * 100) / 100,
       nonReimbursableAmount: Math.round(nonReimbursableAmount * 100) / 100,
