@@ -5,11 +5,15 @@ import {
   PurchaseItem,
   ReimbursementDetail,
   CalculationResult,
-  PurchaseRecord,
+  CalculationStateSnapshot,
   InsuranceType,
-  RecordStatus,
 } from "../types";
 import { repository } from "../repository/DataRepository";
+
+interface CalculationResultWithState {
+  result: CalculationResult;
+  stateAfter: CalculationStateSnapshot;
+}
 
 export class ClaimCalculationEngine {
   private repository = repository;
@@ -22,23 +26,79 @@ export class ClaimCalculationEngine {
     items: PurchaseItem[],
     purchaseDate: string,
   ): CalculationResult {
+    return this.calculateWithState(
+      recordId,
+      insuredPersonId,
+      institutionId,
+      diseaseId,
+      items,
+      purchaseDate,
+    ).result;
+  }
+
+  calculateWithState(
+    recordId: string,
+    insuredPersonId: string,
+    institutionId: string,
+    diseaseId: string,
+    items: PurchaseItem[],
+    purchaseDate: string,
+    overrideState?: CalculationStateSnapshot,
+  ): CalculationResultWithState {
     const person = this.repository.getInsuredPerson(insuredPersonId);
     if (!person) {
-      return this.createErrorResult(recordId, insuredPersonId, "参保人不存在");
+      const errState: CalculationStateSnapshot = {
+        annualDeductiblePaid: overrideState?.annualDeductiblePaid ?? 0,
+        annualReimbursedAmount: overrideState?.annualReimbursedAmount ?? 0,
+        annualLimitRemaining: overrideState?.annualLimitRemaining ?? 0,
+      };
+      return {
+        result: this.createErrorResult(
+          recordId,
+          insuredPersonId,
+          "参保人不存在",
+        ),
+        stateAfter: errState,
+      };
     }
+
+    const annualDeductiblePaid =
+      overrideState?.annualDeductiblePaid ?? person.annualDeductiblePaid;
+    const annualReimbursedAmount =
+      overrideState?.annualReimbursedAmount ?? person.annualReimbursedAmount;
+
+    const effectivePerson: InsuredPerson = {
+      ...person,
+      annualDeductiblePaid,
+      annualReimbursedAmount,
+    };
 
     const institution = this.repository.getInstitution(institutionId);
     if (!institution) {
-      return this.createErrorResult(
-        recordId,
-        insuredPersonId,
-        "医疗机构不存在",
-      );
+      return {
+        result: this.createErrorResult(
+          recordId,
+          insuredPersonId,
+          "医疗机构不存在",
+        ),
+        stateAfter: {
+          annualDeductiblePaid,
+          annualReimbursedAmount,
+          annualLimitRemaining: person.annualLimit - annualReimbursedAmount,
+        },
+      };
     }
 
     const disease = this.repository.getDisease(diseaseId);
     if (!disease) {
-      return this.createErrorResult(recordId, insuredPersonId, "病种不存在");
+      return {
+        result: this.createErrorResult(recordId, insuredPersonId, "病种不存在"),
+        stateAfter: {
+          annualDeductiblePaid,
+          annualReimbursedAmount,
+          annualLimitRemaining: person.annualLimit - annualReimbursedAmount,
+        },
+      };
     }
 
     const diseaseRecord = person.diseaseRecords.find(
@@ -66,7 +126,7 @@ export class ClaimCalculationEngine {
     for (const item of items) {
       const detail = this.calculateItem(
         item,
-        person,
+        effectivePerson,
         institution,
         diseaseId,
         purchaseDate,
@@ -89,18 +149,18 @@ export class ClaimCalculationEngine {
     }
 
     let deductibleAmount = 0;
-    let deductibleRemaining = person.annualDeductiblePaid;
+    let deductibleRemaining = annualDeductiblePaid;
     let normalFinalReimbursable = 0;
     let normalSelfPayAfterDeductible = 0;
 
     if (normalReimbursable > 0) {
       const deductibleToPay = Math.max(
         0,
-        person.deductible - person.annualDeductiblePaid,
+        person.deductible - annualDeductiblePaid,
       );
       if (deductibleToPay > 0) {
         deductibleAmount = Math.min(deductibleToPay, normalReimbursable);
-        deductibleRemaining = person.annualDeductiblePaid + deductibleAmount;
+        deductibleRemaining = annualDeductiblePaid + deductibleAmount;
         const remainingAfterDeductible = normalReimbursable - deductibleAmount;
         normalFinalReimbursable =
           remainingAfterDeductible * person.reimbursementRatio;
@@ -109,7 +169,7 @@ export class ClaimCalculationEngine {
           remainingAfterDeductible * (1 - person.reimbursementRatio);
       } else {
         deductibleAmount = 0;
-        deductibleRemaining = person.annualDeductiblePaid;
+        deductibleRemaining = annualDeductiblePaid;
         normalFinalReimbursable =
           normalReimbursable * person.reimbursementRatio;
         normalSelfPayAfterDeductible =
@@ -127,23 +187,32 @@ export class ClaimCalculationEngine {
     finalSelfPay = Math.round(finalSelfPay * 100) / 100;
     totalNonReimbursable = Math.round(totalNonReimbursable * 100) / 100;
 
-    const annualReimbursedAfter =
-      Math.round((person.annualReimbursedAmount + finalReimbursable) * 100) /
-      100;
-    const annualLimitRemaining = Math.max(
+    const annualReimbursedAfterRaw =
+      Math.round((annualReimbursedAmount + finalReimbursable) * 100) / 100;
+    let annualLimitRemainingRaw = Math.max(
       0,
-      Math.round((person.annualLimit - annualReimbursedAfter) * 100) / 100,
+      Math.round((person.annualLimit - annualReimbursedAfterRaw) * 100) / 100,
     );
 
-    if (annualReimbursedAfter > person.annualLimit) {
-      const overLimit = annualReimbursedAfter - person.annualLimit;
+    if (annualReimbursedAfterRaw > person.annualLimit) {
+      const overLimit = annualReimbursedAfterRaw - person.annualLimit;
       finalReimbursable =
         Math.round((finalReimbursable - overLimit) * 100) / 100;
       finalSelfPay = Math.round((finalSelfPay + overLimit) * 100) / 100;
       globalNonReimbursableReasons.push("超出年度限额");
     }
 
-    return {
+    const annualReimbursedAfter = Math.min(
+      annualReimbursedAfterRaw,
+      person.annualLimit,
+    );
+    const annualLimitRemaining = Math.max(
+      0,
+      Math.round((person.annualLimit - annualReimbursedAfter) * 100) / 100,
+    );
+    deductibleRemaining = Math.round(deductibleRemaining * 100) / 100;
+
+    const result: CalculationResult = {
       recordId,
       insuredPersonId,
       insuredPersonName: person.name,
@@ -152,23 +221,26 @@ export class ClaimCalculationEngine {
       diseaseName: disease.name,
       totalAmount: Math.round(totalAmount * 100) / 100,
       deductibleAmount: Math.round(deductibleAmount * 100) / 100,
-      deductibleRemaining: Math.round(deductibleRemaining * 100) / 100,
+      deductibleRemaining,
       reimbursableAmount: finalReimbursable,
       selfPayAmount: finalSelfPay,
       nonReimbursableAmount:
         totalNonReimbursable +
-        Math.max(0, annualReimbursedAfter - person.annualLimit),
-      annualLimitRemaining: Math.max(
-        0,
-        Math.round((person.annualLimit - annualReimbursedAfter) * 100) / 100,
-      ),
-      annualReimbursedAfter: Math.min(
-        annualReimbursedAfter,
-        person.annualLimit,
-      ),
+        Math.max(0, annualReimbursedAfterRaw - person.annualLimit),
+      annualLimitRemaining,
+      annualReimbursedAfter,
       details,
       nonReimbursableReasons: globalNonReimbursableReasons,
       isSuccess: true,
+    };
+
+    return {
+      result,
+      stateAfter: {
+        annualDeductiblePaid: deductibleRemaining,
+        annualReimbursedAmount: annualReimbursedAfter,
+        annualLimitRemaining,
+      },
     };
   }
 

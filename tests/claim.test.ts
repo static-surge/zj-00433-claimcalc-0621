@@ -6,10 +6,13 @@ import {
   InsuranceType,
   ChannelType,
   PurchaseItem,
+  SimulationPlan,
+  SimulationPlanActionType,
 } from "../src/types";
 import { repository } from "../src/repository/DataRepository";
 import { claimService } from "../src/services/ClaimService";
 import { queryService } from "../src/services/QueryService";
+import { simulationService } from "../src/services/SimulationService";
 
 function setupTestData(): void {
   const diseases: Disease[] = [
@@ -556,5 +559,412 @@ describe("ClaimCalculationEngine", () => {
 
     const trajectory = queryService.getReimbursementTrajectory("P012");
     expect(trajectory.length).toBe(2);
+  });
+});
+
+describe("AnnualSimulation", () => {
+  beforeEach(() => {
+    setupTestData();
+  });
+
+  afterEach(() => {
+    (repository as any).insuredPersons.clear();
+    (repository as any).medicineCatalogs.clear();
+    (repository as any).institutions.clear();
+    (repository as any).purchaseRecords.clear();
+    (repository as any).diseases.clear();
+  });
+
+  test("单步购药模拟 - 起付线内", () => {
+    const person = createResidentPerson("S001", "模拟人1", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S001", "单步起付线测试", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items,
+        "2025-01-15",
+        ChannelType.HOSPITAL,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.totalSteps).toBe(1);
+    expect(result.successSteps).toBe(1);
+    expect(result.steps[0].calculationResult).not.toBeNull();
+    expect(result.steps[0].calculationResult?.totalAmount).toBe(150);
+    expect(result.steps[0].stateBefore.annualDeductiblePaid).toBe(0);
+    expect(result.steps[0].stateAfter.annualDeductiblePaid).toBe(150);
+    expect(result.steps[0].deltaDeductible).toBe(150);
+    expect(result.finalState.annualReimbursedAmount).toBe(0);
+    expect(result.annualSummary.recordCount).toBe(1);
+  });
+
+  test("多步购药模拟 - 逐步跨过起付线", () => {
+    const person = createResidentPerson("S002", "模拟人2", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items1: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const items2: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S002", "多步跨过起付线", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items1,
+        "2025-01-15",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items2,
+        "2025-02-15",
+        ChannelType.HOSPITAL,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.totalSteps).toBe(2);
+    expect(result.successSteps).toBe(2);
+
+    const step1 = result.steps[0];
+    expect(step1.stateBefore.annualDeductiblePaid).toBe(0);
+    expect(step1.stateAfter.annualDeductiblePaid).toBe(300);
+    expect(step1.calculationResult?.reimbursableAmount).toBe(0);
+
+    const step2 = result.steps[1];
+    expect(step2.stateBefore.annualDeductiblePaid).toBe(300);
+    expect(step2.calculationResult?.deductibleAmount).toBe(0);
+    expect(step2.calculationResult?.reimbursableAmount).toBe(150);
+    expect(step2.deltaReimbursed).toBe(150);
+
+    expect(result.finalState.annualReimbursedAmount).toBe(150);
+    expect(result.annualSummary.totalAmount).toBe(600);
+    expect(result.annualSummary.reimbursableAmount).toBe(150);
+  });
+
+  test("模拟 - 单独支付药品不扣起付线", () => {
+    const person = createResidentPerson("S003", "模拟人3", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M003",
+        medicineName: "沙库巴曲缬沙坦钠片",
+        quantity: 5,
+        unitPrice: 200,
+        totalAmount: 1000,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S003", "单独支付模拟", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items,
+        "2025-01-15",
+        ChannelType.HOSPITAL,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.successSteps).toBe(1);
+    const step = result.steps[0];
+    expect(step.calculationResult?.deductibleAmount).toBe(0);
+    expect(step.calculationResult?.reimbursableAmount).toBe(600);
+    expect(step.stateAfter.annualDeductiblePaid).toBe(0);
+    expect(step.notes.some((n: string) => n.includes("单独支付"))).toBe(true);
+  });
+
+  test("模拟 - 触发年度限额", () => {
+    const person = createResidentPerson("S004", "模拟人4", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    person.annualReimbursedAmount = 1900;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S004", "年度限额模拟", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items,
+        "2025-06-01",
+        ChannelType.HOSPITAL,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+    const step = result.steps[0];
+
+    expect(step.calculationResult?.annualLimitRemaining).toBe(0);
+    expect(step.calculationResult?.annualReimbursedAfter).toBe(2000);
+    expect(step.notes.some((n: string) => n.includes("年度限额"))).toBe(true);
+  });
+
+  test("模拟 - 购药后再退费", () => {
+    const person = createResidentPerson("S005", "模拟人5", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S005", "购药退费模拟", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items,
+        "2025-06-01",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createRefundAction(0, "2025-06-05"),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.totalSteps).toBe(2);
+    expect(result.successSteps).toBe(2);
+
+    const step1 = result.steps[0];
+    expect(step1.calculationResult?.reimbursableAmount).toBe(150);
+    expect(step1.stateAfter.annualReimbursedAmount).toBe(150);
+
+    const step2 = result.steps[1];
+    expect(step2.action.type).toBe(SimulationPlanActionType.REFUND);
+    expect(step2.calculationResult?.reimbursableAmount).toBe(-150);
+    expect(step2.stateAfter.annualReimbursedAmount).toBe(0);
+    expect(step2.deltaReimbursed).toBe(-150);
+
+    expect(result.finalState.annualReimbursedAmount).toBe(0);
+    expect(result.annualSummary.recordCount).toBe(0);
+    expect(result.trajectory.length).toBe(2);
+  });
+
+  test("模拟 - 按病种汇总统计", () => {
+    const person = createResidentPerson("S006", "模拟人6", ["D001", "D002"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items1: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+    const items2: PurchaseItem[] = [
+      {
+        medicineId: "M002",
+        medicineName: "盐酸二甲双胍片",
+        quantity: 5,
+        unitPrice: 20,
+        totalAmount: 100,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S006", "病种汇总模拟", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items1,
+        "2025-01-15",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D002",
+        items2,
+        "2025-02-15",
+        ChannelType.HOSPITAL,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.diseaseSummary.length).toBe(2);
+    const d001 = result.diseaseSummary.find((d: any) => d.diseaseId === "D001");
+    const d002 = result.diseaseSummary.find((d: any) => d.diseaseId === "D002");
+    expect(d001?.totalAmount).toBe(150);
+    expect(d001?.reimbursableAmount).toBe(75);
+    expect(d002?.totalAmount).toBe(100);
+    expect(d002?.reimbursableAmount).toBe(50);
+  });
+
+  test("模拟 - 按药品和机构汇总", () => {
+    const person = createResidentPerson("S007", "模拟人7", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    repository.addInsuredPerson(person);
+
+    const items1: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+    const items2: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S007", "药品机构汇总", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items1,
+        "2025-01-15",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "P001",
+        "D001",
+        items2,
+        "2025-02-15",
+        ChannelType.PHARMACY,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.medicineSummary.length).toBe(1);
+    expect(result.medicineSummary[0].totalQuantity).toBe(15);
+    expect(result.medicineSummary[0].totalAmount).toBe(450);
+
+    expect(result.institutionSummary.length).toBe(2);
+    const h001 = result.institutionSummary.find(
+      (i: any) => i.institutionId === "H001",
+    );
+    const p001 = result.institutionSummary.find(
+      (i: any) => i.institutionId === "P001",
+    );
+    expect(h001?.recordCount).toBe(1);
+    expect(h001?.totalAmount).toBe(300);
+    expect(p001?.recordCount).toBe(1);
+    expect(p001?.totalAmount).toBe(150);
+  });
+
+  test("模拟 - 非定点机构全自费", () => {
+    const person = createResidentPerson("S008", "模拟人8", ["D001"]);
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 5,
+        unitPrice: 30,
+        totalAmount: 150,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S008", "非定点模拟", [
+      simulationService.createPurchaseAction(
+        "P002",
+        "D001",
+        items,
+        "2025-01-15",
+        ChannelType.PHARMACY,
+      ),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.successSteps).toBe(1);
+    const step = result.steps[0];
+    expect(step.calculationResult?.reimbursableAmount).toBe(0);
+    expect(step.calculationResult?.selfPayAmount).toBe(150);
+    expect(step.stateAfter.annualDeductiblePaid).toBe(0);
+  });
+
+  test("模拟 - 退费后年度限额恢复", () => {
+    const person = createResidentPerson("S009", "模拟人9", ["D001"]);
+    person.annualDeductiblePaid = 300;
+    person.annualReimbursedAmount = 1900;
+    repository.addInsuredPerson(person);
+
+    const items: PurchaseItem[] = [
+      {
+        medicineId: "M001",
+        medicineName: "硝苯地平缓释片",
+        quantity: 10,
+        unitPrice: 30,
+        totalAmount: 300,
+      },
+    ];
+
+    const plan = simulationService.buildPlan("S009", "限额恢复模拟", [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        items,
+        "2025-06-01",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createRefundAction(0, "2025-06-10"),
+    ]);
+
+    const result = simulationService.runSimulation(plan);
+
+    expect(result.steps[0].stateAfter.annualLimitRemaining).toBe(0);
+    expect(result.steps[1].stateAfter.annualLimitRemaining).toBeGreaterThan(0);
+    expect(
+      result.steps[1].notes.some((n: string) => n.includes("恢复可用")),
+    ).toBe(true);
   });
 });

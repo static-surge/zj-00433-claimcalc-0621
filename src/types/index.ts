@@ -153,3 +153,76 @@ export interface InstitutionSummary {
   reimbursableAmount: number;
   recordCount: number;
 }
+
+export enum SimulationPlanActionType {
+  PURCHASE = "purchase",
+  REFUND = "refund",
+}
+
+export interface SimulationPlanPurchaseAction {
+  type: SimulationPlanActionType.PURCHASE;
+  institutionId: string;
+  diseaseId: string;
+  items: PurchaseItem[];
+  purchaseDate: string;
+  channelType: ChannelType;
+}
+
+export interface SimulationPlanRefundAction {
+  type: SimulationPlanActionType.REFUND;
+  targetStepIndex: number;
+  refundDate: string;
+}
+
+export type SimulationPlanAction =
+  | SimulationPlanPurchaseAction
+  | SimulationPlanRefundAction;
+
+export interface SimulationPlan {
+  id: string;
+  insuredPersonId: string;
+  name: string;
+  actions: SimulationPlanAction[];
+  createdAt: string;
+}
+
+export interface CalculationStateSnapshot {
+  annualDeductiblePaid: number;
+  annualReimbursedAmount: number;
+  annualLimitRemaining: number;
+}
+
+export interface SimulationStepResult {
+  stepIndex: number;
+  action: SimulationPlanAction;
+  actionDescription: string;
+  stateBefore: CalculationStateSnapshot;
+  calculationResult: CalculationResult | null;
+  stateAfter: CalculationStateSnapshot;
+  deltaDeductible: number;
+  deltaReimbursed: number;
+  notes: string[];
+  isSuccess: boolean;
+  errorMessage?: string;
+}
+
+export interface SimulationResult {
+  planId: string;
+  planName: string;
+  insuredPersonId: string;
+  insuredPersonName: string;
+  annualLimit: number;
+  deductible: number;
+  reimbursementRatio: number;
+  steps: SimulationStepResult[];
+  initialState: CalculationStateSnapshot;
+  finalState: CalculationStateSnapshot;
+  trajectory: CalculationResult[];
+  annualSummary: AnnualSummary;
+  diseaseSummary: DiseaseSummary[];
+  medicineSummary: MedicineSummary[];
+  institutionSummary: InstitutionSummary[];
+  totalSteps: number;
+  successSteps: number;
+  failedSteps: number;
+}

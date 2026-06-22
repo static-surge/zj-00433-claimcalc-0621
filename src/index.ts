@@ -1,8 +1,14 @@
 import { loadSampleData } from "./data/sampleData";
 import { claimService } from "./services/ClaimService";
 import { queryService } from "./services/QueryService";
+import { simulationService } from "./services/SimulationService";
 import { repository } from "./repository/DataRepository";
-import { PurchaseItem, ChannelType } from "./types";
+import {
+  PurchaseItem,
+  ChannelType,
+  SimulationResult,
+  SimulationStepResult,
+} from "./types";
 
 function printResult(title: string, result: any): void {
   console.log("\n" + "=".repeat(60));
@@ -227,6 +233,390 @@ function main(): void {
 
   const institutionSummary = queryService.getInstitutionSummary("PAT001");
   printResult("张小明 - 按机构汇总", institutionSummary);
+
+  console.log("\n\n" + "=".repeat(80));
+  console.log(
+    "【年度模拟演示】 - 为赵小美(职工医保，恶性肿瘤，已用￥1500)规划全年购药",
+  );
+  console.log("=".repeat(80));
+
+  const planItems1: PurchaseItem[] = [
+    {
+      medicineId: "M007",
+      medicineName: "厄洛替尼片",
+      quantity: 2,
+      unitPrice: 1280.0,
+      totalAmount: 2560.0,
+    },
+  ];
+  const planItems2: PurchaseItem[] = [
+    {
+      medicineId: "M007",
+      medicineName: "厄洛替尼片",
+      quantity: 2,
+      unitPrice: 1280.0,
+      totalAmount: 2560.0,
+    },
+  ];
+  const planItems3: PurchaseItem[] = [
+    {
+      medicineId: "M007",
+      medicineName: "厄洛替尼片",
+      quantity: 2,
+      unitPrice: 1280.0,
+      totalAmount: 2560.0,
+    },
+  ];
+  const planItems4: PurchaseItem[] = [
+    {
+      medicineId: "M007",
+      medicineName: "厄洛替尼片",
+      quantity: 2,
+      unitPrice: 1280.0,
+      totalAmount: 2560.0,
+    },
+    {
+      medicineId: "M001",
+      medicineName: "硝苯地平缓释片",
+      quantity: 3,
+      unitPrice: 28.5,
+      totalAmount: 85.5,
+    },
+  ];
+
+  const annualPlan = simulationService.buildPlan(
+    "PAT004",
+    "赵小美2025年度购药节奏模拟",
+    [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D005",
+        planItems1,
+        "2025-01-10",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D005",
+        planItems2,
+        "2025-04-10",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createRefundAction(1, "2025-04-15"),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D005",
+        planItems3,
+        "2025-07-10",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D005",
+        planItems4,
+        "2025-10-10",
+        ChannelType.HOSPITAL,
+      ),
+    ],
+  );
+
+  const simResult: SimulationResult =
+    simulationService.runSimulation(annualPlan);
+  printSimulationResult("赵小美 - 全年购药模拟结果（含第2笔退费）", simResult);
+
+  console.log("\n\n" + "=".repeat(80));
+  console.log("【年度模拟对比】 - 张小明(居民医保)两种购药节奏对比");
+  console.log("=".repeat(80));
+
+  const rhythmA_items: PurchaseItem[] = [
+    {
+      medicineId: "M001",
+      medicineName: "硝苯地平缓释片",
+      quantity: 10,
+      unitPrice: 28.5,
+      totalAmount: 285.0,
+    },
+    {
+      medicineId: "M002",
+      medicineName: "盐酸二甲双胍片",
+      quantity: 10,
+      unitPrice: 15.8,
+      totalAmount: 158.0,
+    },
+  ];
+
+  const rhythmA = simulationService.buildPlan(
+    "PAT001",
+    "集中采购 - 2次大额购药",
+    [
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        rhythmA_items,
+        "2025-01-15",
+        ChannelType.HOSPITAL,
+      ),
+      simulationService.createPurchaseAction(
+        "H001",
+        "D001",
+        rhythmA_items,
+        "2025-07-15",
+        ChannelType.HOSPITAL,
+      ),
+    ],
+  );
+  const rhythmAResult = simulationService.runSimulation(rhythmA);
+  printSimulationResult("节奏A：集中2次大额采购", rhythmAResult);
+
+  const rhythmB_monthly: PurchaseItem[] = [
+    {
+      medicineId: "M001",
+      medicineName: "硝苯地平缓释片",
+      quantity: 2,
+      unitPrice: 28.5,
+      totalAmount: 57.0,
+    },
+    {
+      medicineId: "M002",
+      medicineName: "盐酸二甲双胍片",
+      quantity: 2,
+      unitPrice: 15.8,
+      totalAmount: 31.6,
+    },
+  ];
+
+  const rhythmB = simulationService.buildPlan("PAT001", "分散采购 - 每月购药", [
+    simulationService.createPurchaseAction(
+      "H001",
+      "D001",
+      rhythmB_monthly,
+      "2025-01-05",
+      ChannelType.HOSPITAL,
+    ),
+    simulationService.createPurchaseAction(
+      "H001",
+      "D001",
+      rhythmB_monthly,
+      "2025-02-05",
+      ChannelType.HOSPITAL,
+    ),
+    simulationService.createPurchaseAction(
+      "H001",
+      "D001",
+      rhythmB_monthly,
+      "2025-03-05",
+      ChannelType.HOSPITAL,
+    ),
+    simulationService.createPurchaseAction(
+      "P001",
+      "D001",
+      rhythmB_monthly,
+      "2025-04-05",
+      ChannelType.PHARMACY,
+    ),
+    simulationService.createPurchaseAction(
+      "P001",
+      "D001",
+      rhythmB_monthly,
+      "2025-05-05",
+      ChannelType.PHARMACY,
+    ),
+    simulationService.createPurchaseAction(
+      "P001",
+      "D001",
+      rhythmB_monthly,
+      "2025-06-05",
+      ChannelType.PHARMACY,
+    ),
+    simulationService.createPurchaseAction(
+      "H001",
+      "D001",
+      rhythmB_monthly,
+      "2025-07-05",
+      ChannelType.HOSPITAL,
+    ),
+    simulationService.createPurchaseAction(
+      "H001",
+      "D001",
+      rhythmB_monthly,
+      "2025-08-05",
+      ChannelType.HOSPITAL,
+    ),
+    simulationService.createPurchaseAction(
+      "H001",
+      "D001",
+      rhythmB_monthly,
+      "2025-09-05",
+      ChannelType.HOSPITAL,
+    ),
+    simulationService.createPurchaseAction(
+      "P001",
+      "D001",
+      rhythmB_monthly,
+      "2025-10-05",
+      ChannelType.PHARMACY,
+    ),
+    simulationService.createPurchaseAction(
+      "P001",
+      "D001",
+      rhythmB_monthly,
+      "2025-11-05",
+      ChannelType.PHARMACY,
+    ),
+    simulationService.createPurchaseAction(
+      "P001",
+      "D001",
+      rhythmB_monthly,
+      "2025-12-05",
+      ChannelType.PHARMACY,
+    ),
+  ]);
+  const rhythmBResult = simulationService.runSimulation(rhythmB);
+  printSimulationResult(
+    "节奏B：分散12个月采购（含药店/医院切换）",
+    rhythmBResult,
+  );
+
+  console.log("\n" + "=".repeat(80));
+  console.log("【两种购药节奏对比汇总】");
+  console.log("=".repeat(80));
+  console.log(`  年度限额: ￥${rhythmAResult.annualLimit.toFixed(2)}`);
+  console.log(`  起付线: ￥${rhythmAResult.deductible.toFixed(2)}`);
+  console.log(``);
+  console.log(`  【节奏A】集中采购2次:`);
+  console.log(
+    `    总费用: ￥${rhythmAResult.annualSummary.totalAmount.toFixed(2)}`,
+  );
+  console.log(
+    `    报销: ￥${rhythmAResult.annualSummary.reimbursableAmount.toFixed(2)}`,
+  );
+  console.log(
+    `    自付: ￥${rhythmAResult.annualSummary.selfPayAmount.toFixed(2)}`,
+  );
+  console.log(
+    `    剩余限额: ￥${rhythmAResult.finalState.annualLimitRemaining.toFixed(2)}`,
+  );
+  console.log(``);
+  console.log(`  【节奏B】分散12次采购:`);
+  console.log(
+    `    总费用: ￥${rhythmBResult.annualSummary.totalAmount.toFixed(2)}`,
+  );
+  console.log(
+    `    报销: ￥${rhythmBResult.annualSummary.reimbursableAmount.toFixed(2)}`,
+  );
+  console.log(
+    `    自付: ￥${rhythmBResult.annualSummary.selfPayAmount.toFixed(2)}`,
+  );
+  console.log(
+    `    剩余限额: ￥${rhythmBResult.finalState.annualLimitRemaining.toFixed(2)}`,
+  );
+  const diff = (
+    rhythmBResult.annualSummary.reimbursableAmount -
+    rhythmAResult.annualSummary.reimbursableAmount
+  ).toFixed(2);
+  console.log(``);
+  console.log(
+    `  报销差额（B-A）: ￥${diff} - 节奏B因更晚触发年度限额可略有优势`,
+  );
+}
+
+function printSimulationResult(title: string, sim: SimulationResult): void {
+  console.log("\n" + "=".repeat(80));
+  console.log(`📊 ${title}`);
+  console.log("=".repeat(80));
+  console.log(`参保人: ${sim.insuredPersonName} (${sim.insuredPersonId})`);
+  console.log(
+    `年度限额: ￥${sim.annualLimit.toFixed(2)}  |  起付线: ￥${sim.deductible.toFixed(2)}  |  报销比例: ${(sim.reimbursementRatio * 100).toFixed(0)}%`,
+  );
+  console.log(
+    `初始状态: 已报销￥${sim.initialState.annualReimbursedAmount.toFixed(2)} | 起付线已付￥${sim.initialState.annualDeductiblePaid.toFixed(2)} | 剩余限额￥${sim.initialState.annualLimitRemaining.toFixed(2)}`,
+  );
+  console.log(
+    `步骤统计: ${sim.successSteps}/${sim.totalSteps} 成功, ${sim.failedSteps} 失败`,
+  );
+  console.log("-".repeat(80));
+
+  console.log("\n📋 逐笔模拟详情:");
+  sim.steps.forEach((step: SimulationStepResult) => {
+    const statusIcon = step.isSuccess ? "✅" : "❌";
+    const stateB = step.stateBefore;
+    const stateA = step.stateAfter;
+    console.log(
+      `\n  ${statusIcon} 第${step.stepIndex + 1}步: ${step.actionDescription}`,
+    );
+    if (!step.isSuccess && step.errorMessage) {
+      console.log(`     ❗ 失败原因: ${step.errorMessage}`);
+    }
+    console.log(`     📍 状态变化:`);
+    console.log(
+      `        起付线: ￥${stateB.annualDeductiblePaid.toFixed(2)} → ￥${stateA.annualDeductiblePaid.toFixed(2)} (Δ ${step.deltaDeductible >= 0 ? "+" : ""}${step.deltaDeductible.toFixed(2)})`,
+    );
+    console.log(
+      `        已报销: ￥${stateB.annualReimbursedAmount.toFixed(2)} → ￥${stateA.annualReimbursedAmount.toFixed(2)} (Δ ${step.deltaReimbursed >= 0 ? "+" : ""}${step.deltaReimbursed.toFixed(2)})`,
+    );
+    console.log(
+      `        剩余限额: ￥${stateB.annualLimitRemaining.toFixed(2)} → ￥${stateA.annualLimitRemaining.toFixed(2)}`,
+    );
+
+    if (step.calculationResult) {
+      const r = step.calculationResult;
+      console.log(`     💰 核算结果:`);
+      console.log(
+        `        总费用: ￥${r.totalAmount.toFixed(2)}  |  报销: ￥${r.reimbursableAmount.toFixed(2)}  |  自付: ￥${r.selfPayAmount.toFixed(2)}`,
+      );
+      if (r.deductibleAmount > 0)
+        console.log(`        扣起付线: ￥${r.deductibleAmount.toFixed(2)}`);
+      if (r.nonReimbursableReasons.length > 0) {
+        console.log(`        ⚠️  备注: ${r.nonReimbursableReasons.join("；")}`);
+      }
+    }
+    if (step.notes.length > 0) {
+      step.notes.forEach((n: string) => console.log(`        💡 ${n}`));
+    }
+  });
+
+  console.log("\n" + "-".repeat(80));
+  console.log(
+    `📈 最终状态: 已报销￥${sim.finalState.annualReimbursedAmount.toFixed(2)} | 起付线已付￥${sim.finalState.annualDeductiblePaid.toFixed(2)} | 剩余限额￥${sim.finalState.annualLimitRemaining.toFixed(2)}`,
+  );
+
+  console.log("\n📊 模拟年度汇总:");
+  console.log(`  购药次数: ${sim.annualSummary.recordCount} 次`);
+  console.log(`  总费用: ￥${sim.annualSummary.totalAmount.toFixed(2)}`);
+  console.log(
+    `  医保报销: ￥${sim.annualSummary.reimbursableAmount.toFixed(2)}`,
+  );
+  console.log(`  个人自付: ￥${sim.annualSummary.selfPayAmount.toFixed(2)}`);
+
+  if (sim.diseaseSummary.length > 0) {
+    console.log("\n🏥 按病种汇总（模拟）:");
+    sim.diseaseSummary.forEach((d: any) => {
+      console.log(
+        `  ${d.diseaseName}: ${d.recordCount}次 | ￥${d.totalAmount.toFixed(2)} | 报销￥${d.reimbursableAmount.toFixed(2)}`,
+      );
+    });
+  }
+
+  if (sim.medicineSummary.length > 0) {
+    console.log("\n💊 按药品汇总（模拟）:");
+    sim.medicineSummary.forEach((m: any) => {
+      console.log(
+        `  ${m.medicineName}: x${m.totalQuantity} | ￥${m.totalAmount.toFixed(2)} | 可报￥${m.reimbursableAmount.toFixed(2)}`,
+      );
+    });
+  }
+
+  if (sim.institutionSummary.length > 0) {
+    console.log("\n🏢 按机构汇总（模拟）:");
+    sim.institutionSummary.forEach((i: any) => {
+      const type = i.institutionType === "hospital" ? "医院" : "药店";
+      console.log(
+        `  ${i.institutionName}(${type}): ${i.recordCount}次 | ￥${i.totalAmount.toFixed(2)} | 报销￥${i.reimbursableAmount.toFixed(2)}`,
+      );
+    });
+  }
+
+  console.log("\n🚶 报销轨迹条数: " + sim.trajectory.length);
 }
 
 main();
