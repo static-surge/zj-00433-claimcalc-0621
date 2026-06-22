@@ -149,7 +149,7 @@ export class ClaimCalculationEngine {
     }
 
     let deductibleAmount = 0;
-    let deductibleRemaining = annualDeductiblePaid;
+    let annualDeductiblePaidAfter = annualDeductiblePaid;
     let normalFinalReimbursable = 0;
     let normalSelfPayAfterDeductible = 0;
 
@@ -160,7 +160,7 @@ export class ClaimCalculationEngine {
       );
       if (deductibleToPay > 0) {
         deductibleAmount = Math.min(deductibleToPay, normalReimbursable);
-        deductibleRemaining = annualDeductiblePaid + deductibleAmount;
+        annualDeductiblePaidAfter = annualDeductiblePaid + deductibleAmount;
         const remainingAfterDeductible = normalReimbursable - deductibleAmount;
         normalFinalReimbursable =
           remainingAfterDeductible * person.reimbursementRatio;
@@ -169,13 +169,18 @@ export class ClaimCalculationEngine {
           remainingAfterDeductible * (1 - person.reimbursementRatio);
       } else {
         deductibleAmount = 0;
-        deductibleRemaining = annualDeductiblePaid;
+        annualDeductiblePaidAfter = annualDeductiblePaid;
         normalFinalReimbursable =
           normalReimbursable * person.reimbursementRatio;
         normalSelfPayAfterDeductible =
           normalReimbursable * (1 - person.reimbursementRatio);
       }
     }
+
+    const deductibleRemaining = Math.max(
+      0,
+      Math.round((person.deductible - annualDeductiblePaidAfter) * 100) / 100,
+    );
 
     let finalReimbursable = normalFinalReimbursable + singlePaymentReimbursable;
     let finalSelfPay =
@@ -210,7 +215,8 @@ export class ClaimCalculationEngine {
       0,
       Math.round((person.annualLimit - annualReimbursedAfter) * 100) / 100,
     );
-    deductibleRemaining = Math.round(deductibleRemaining * 100) / 100;
+    annualDeductiblePaidAfter =
+      Math.round(annualDeductiblePaidAfter * 100) / 100;
 
     const finalReimbursableRawBeforeLimit =
       normalFinalReimbursable + singlePaymentReimbursable;
@@ -318,6 +324,7 @@ export class ClaimCalculationEngine {
       diseaseName: disease.name,
       totalAmount: Math.round(totalAmount * 100) / 100,
       deductibleAmount: Math.round(deductibleAmount * 100) / 100,
+      annualDeductiblePaid: annualDeductiblePaidAfter,
       deductibleRemaining,
       reimbursableAmount: finalReimbursable,
       selfPayAmount: finalSelfPay,
@@ -332,7 +339,7 @@ export class ClaimCalculationEngine {
     return {
       result,
       stateAfter: {
-        annualDeductiblePaid: deductibleRemaining,
+        annualDeductiblePaid: annualDeductiblePaidAfter,
         annualReimbursedAmount: annualReimbursedAfter,
         annualLimitRemaining,
       },
@@ -434,6 +441,7 @@ export class ClaimCalculationEngine {
       diseaseName: "",
       totalAmount: 0,
       deductibleAmount: 0,
+      annualDeductiblePaid: 0,
       deductibleRemaining: 0,
       reimbursableAmount: 0,
       selfPayAmount: 0,

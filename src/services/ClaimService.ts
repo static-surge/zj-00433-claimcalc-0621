@@ -115,13 +115,20 @@ export class ClaimService {
     }));
 
     const refundRecordId = this.generateRecordId();
+    const refundDeductibleRemaining = Math.max(
+      0,
+      Math.round(
+        (updatedPerson.deductible - updatedPerson.annualDeductiblePaid) * 100,
+      ) / 100,
+    );
     const refundResult: CalculationResult = {
       ...originalResult,
       recordId: refundRecordId,
       totalAmount: Math.round(-originalResult.totalAmount * 100) / 100,
       deductibleAmount:
         Math.round(-originalResult.deductibleAmount * 100) / 100,
-      deductibleRemaining: updatedPerson.annualDeductiblePaid,
+      annualDeductiblePaid: updatedPerson.annualDeductiblePaid,
+      deductibleRemaining: refundDeductibleRemaining,
       reimbursableAmount:
         Math.round(-originalResult.reimbursableAmount * 100) / 100,
       selfPayAmount: Math.round(-originalResult.selfPayAmount * 100) / 100,
@@ -188,12 +195,20 @@ export class ClaimService {
       nonReimbursableAmount: Math.round(-d.nonReimbursableAmount * 100) / 100,
     }));
 
+    const reverseDeductibleRemaining = Math.max(
+      0,
+      Math.round(
+        (updatedPerson.deductible - updatedPerson.annualDeductiblePaid) * 100,
+      ) / 100,
+    );
+
     return {
       ...originalResult,
       totalAmount: Math.round(-originalResult.totalAmount * 100) / 100,
       deductibleAmount:
         Math.round(-originalResult.deductibleAmount * 100) / 100,
-      deductibleRemaining: updatedPerson.annualDeductiblePaid,
+      annualDeductiblePaid: updatedPerson.annualDeductiblePaid,
+      deductibleRemaining: reverseDeductibleRemaining,
       reimbursableAmount:
         Math.round(-originalResult.reimbursableAmount * 100) / 100,
       selfPayAmount: Math.round(-originalResult.selfPayAmount * 100) / 100,

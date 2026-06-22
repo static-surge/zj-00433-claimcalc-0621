@@ -160,9 +160,16 @@ describe("ClaimCalculationEngine", () => {
     expect(result.isSuccess).toBe(true);
     expect(result.totalAmount).toBe(150);
     expect(result.deductibleAmount).toBe(150);
+    expect(result.annualDeductiblePaid).toBe(150);
     expect(result.deductibleRemaining).toBe(150);
     expect(result.reimbursableAmount).toBe(0);
     expect(result.selfPayAmount).toBe(150);
+
+    const personAfter = repository.getInsuredPerson("P001")!;
+    expect(personAfter.annualDeductiblePaid).toBe(result.annualDeductiblePaid);
+    expect(personAfter.deductible - personAfter.annualDeductiblePaid).toBe(
+      result.deductibleRemaining,
+    );
   });
 
   test("超过起付线部分按比例报销（居民50%）", () => {
@@ -178,7 +185,7 @@ describe("ClaimCalculationEngine", () => {
         totalAmount: 300,
       },
     ];
-    claimService.registerPurchase(
+    const result1 = claimService.registerPurchase(
       "P002",
       "H001",
       "D001",
@@ -186,6 +193,9 @@ describe("ClaimCalculationEngine", () => {
       "2025-06-01",
       ChannelType.HOSPITAL,
     );
+    expect(result1.deductibleAmount).toBe(300);
+    expect(result1.annualDeductiblePaid).toBe(300);
+    expect(result1.deductibleRemaining).toBe(0);
 
     const items2: PurchaseItem[] = [
       {
@@ -207,9 +217,16 @@ describe("ClaimCalculationEngine", () => {
 
     expect(result.isSuccess).toBe(true);
     expect(result.deductibleAmount).toBe(0);
-    expect(result.deductibleRemaining).toBe(300);
+    expect(result.annualDeductiblePaid).toBe(300);
+    expect(result.deductibleRemaining).toBe(0);
     expect(result.reimbursableAmount).toBe(150);
     expect(result.selfPayAmount).toBe(150);
+
+    const personAfter = repository.getInsuredPerson("P002")!;
+    expect(personAfter.annualDeductiblePaid).toBe(result.annualDeductiblePaid);
+    expect(personAfter.deductible - personAfter.annualDeductiblePaid).toBe(
+      result.deductibleRemaining,
+    );
   });
 
   test("未备案病种全部自费", () => {

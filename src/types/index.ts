@@ -112,6 +112,7 @@ export interface CalculationResult {
   diseaseName: string;
   totalAmount: number;
   deductibleAmount: number;
+  annualDeductiblePaid: number;
   deductibleRemaining: number;
   reimbursableAmount: number;
   selfPayAmount: number;

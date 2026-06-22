@@ -238,7 +238,7 @@ export class SimulationService {
       } else {
         if (result.deductibleAmount > 0) {
           stepNotes.push(
-            `扣减起付线 ￥${result.deductibleAmount.toFixed(2)}，起付线已累计 ￥${result.deductibleRemaining.toFixed(2)}/${person.deductible.toFixed(2)}`,
+            `扣减起付线 ￥${result.deductibleAmount.toFixed(2)}，起付线已累计 ￥${result.annualDeductiblePaid.toFixed(2)}/${person.deductible.toFixed(2)}，剩余 ￥${result.deductibleRemaining.toFixed(2)}`,
           );
         }
         if (
@@ -357,6 +357,11 @@ export class SimulationService {
         nonReimbursableAmount: Math.round(-d.nonReimbursableAmount * 100) / 100,
       }));
 
+      const refundDeductibleRemaining = Math.max(
+        0,
+        Math.round((person.deductible - newDeductiblePaid) * 100) / 100,
+      );
+
       calcResult = {
         ...targetResult,
         recordId: refundRecordId,
@@ -364,7 +369,8 @@ export class SimulationService {
         totalAmount: Math.round(-targetResult.totalAmount * 100) / 100,
         deductibleAmount:
           Math.round(-targetResult.deductibleAmount * 100) / 100,
-        deductibleRemaining: newDeductiblePaid,
+        annualDeductiblePaid: newDeductiblePaid,
+        deductibleRemaining: refundDeductibleRemaining,
         reimbursableAmount:
           Math.round(-targetResult.reimbursableAmount * 100) / 100,
         selfPayAmount: Math.round(-targetResult.selfPayAmount * 100) / 100,
